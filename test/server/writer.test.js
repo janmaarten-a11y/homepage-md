@@ -4,7 +4,15 @@ import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { addBookmark, removeBookmark, updateBookmark } from '../../src/server/writer.js';
+import {
+  addBookmark,
+  removeBookmark,
+  updateBookmark,
+  moveBookmark,
+  addSection,
+  renameSection,
+  removeSection,
+} from '../../src/server/writer.js';
 import { parseMarkdown } from '../../src/server/parser.js';
 
 let testDir;
@@ -246,5 +254,139 @@ describe('updateBookmark', () => {
     assert.equal(after.title, before.title);
     assert.equal(after.categories.length, before.categories.length);
     assert.equal(after.categories[0].subcategories.length, before.categories[0].subcategories.length);
+  });
+});
+
+describe('addBookmark position', () => {
+  it('inserts at the given index within a section', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await addBookmark(fp, { title: 'Disney+', url: 'https://www.disneyplus.com', category: 'Streaming', position: 1 });
+    const result = await readAndParse(fp);
+    assert.deepEqual(result.categories[0].bookmarks.map((b) => b.title), ['Netflix', 'Disney+', 'YouTube']);
+    assert.equal(result.categories[0].bookmarks[0].description, 'Family streaming account');
+  });
+
+  it('appends when the position is past the end', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await addBookmark(fp, { title: 'Tidal', url: 'https://tidal.com', category: 'Streaming', subcategory: 'Music', position: 5 });
+    const result = await readAndParse(fp);
+    assert.deepEqual(result.categories[0].subcategories[0].bookmarks.map((b) => b.title), ['Spotify', 'Tidal']);
+  });
+});
+
+describe('moveBookmark', () => {
+  it('reorders within a section and keeps metadata with its bookmark', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await moveBookmark(fp, 'https://www.youtube.com', { category: 'Streaming', position: 0 });
+    const result = await readAndParse(fp);
+    const streaming = result.categories[0];
+    assert.deepEqual(streaming.bookmarks.map((b) => b.title), ['YouTube', 'Netflix']);
+    assert.equal(streaming.bookmarks[1].description, 'Family streaming account');
+    assert.equal(streaming.bookmarks[0].description, null);
+  });
+
+  it('moves to another section at a position with all metadata', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await moveBookmark(fp, 'https://open.spotify.com', { category: 'School', position: 0 });
+    const result = await readAndParse(fp);
+    assert.equal(result.categories[0].subcategories[0].bookmarks.length, 0);
+    const school = result.categories[1].bookmarks;
+    assert.deepEqual(school.map((b) => b.title), ['Spotify', 'School Portal']);
+    assert.equal(school[0].description, 'Family plan');
+    assert.equal(school[0].icon, 'https://example.com/spotify.png');
+  });
+
+  it('appends to a section that does not exist yet', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await moveBookmark(fp, 'https://www.netflix.com', { category: 'School', subcategory: 'Fun' });
+    const result = await readAndParse(fp);
+    assert.deepEqual(result.categories[0].bookmarks.map((b) => b.title), ['YouTube']);
+    assert.equal(result.categories[1].subcategories[0].name, 'Fun');
+    assert.equal(result.categories[1].subcategories[0].bookmarks[0].title, 'Netflix');
+  });
+
+  it('keeps blank lines around headings when moving into an empty section', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await addSection(fp, { name: 'Podcasts', parent: 'Streaming' });
+    await moveBookmark(fp, 'https://www.youtube.com', { category: 'Streaming', subcategory: 'Podcasts' });
+    assert.match(await readFile(fp, 'utf-8'), /### Podcasts\n\n- \[YouTube\]\(https:\/\/www\.youtube\.com\)\n\n## School/);
+  });
+
+  it('rejects with status 404 when the bookmark is not found', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await assert.rejects(
+      () => moveBookmark(fp, 'https://nonexistent.example.com', { category: 'School' }),
+      { status: 404 }
+    );
+  });
+});
+
+describe('addSection', () => {
+  it('adds an empty category at the end of the file', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await addSection(fp, { name: 'Utilities' });
+    const result = await readAndParse(fp);
+    const last = result.categories.at(-1);
+    assert.equal(last.name, 'Utilities');
+    assert.equal(last.bookmarks.length, 0);
+    assert.ok((await readFile(fp, 'utf-8')).endsWith('Grades and attendance\n\n## Utilities\n'));
+  });
+
+  it('adds a subcategory at the end of its parent', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await addSection(fp, { name: 'Podcasts', parent: 'Streaming' });
+    const result = await readAndParse(fp);
+    assert.deepEqual(result.categories[0].subcategories.map((s) => s.name), ['Music', 'Podcasts']);
+    assert.equal(result.categories[0].subcategories[0].bookmarks.length, 1);
+    assert.match(await readFile(fp, 'utf-8'), /spotify\.png\n\n### Podcasts\n\n## School/);
+  });
+
+  it('rejects a duplicate name with status 409 and a missing parent with 404', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await assert.rejects(() => addSection(fp, { name: 'School' }), { status: 409 });
+    await assert.rejects(() => addSection(fp, { name: 'Music', parent: 'Streaming' }), { status: 409 });
+    await assert.rejects(() => addSection(fp, { name: 'X', parent: 'Nope' }), { status: 404 });
+  });
+});
+
+describe('renameSection', () => {
+  it('renames a category and a subcategory without moving bookmarks', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await renameSection(fp, { name: 'Streaming', newName: 'Watch' });
+    await renameSection(fp, { name: 'Music', parent: 'Watch', newName: 'Listen' });
+    const result = await readAndParse(fp);
+    assert.equal(result.categories[0].name, 'Watch');
+    assert.equal(result.categories[0].bookmarks.length, 2);
+    assert.equal(result.categories[0].subcategories[0].name, 'Listen');
+    assert.equal(result.categories[0].subcategories[0].bookmarks[0].title, 'Spotify');
+  });
+
+  it('rejects a name used by a sibling with status 409', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await assert.rejects(() => renameSection(fp, { name: 'Streaming', newName: 'School' }), { status: 409 });
+  });
+});
+
+describe('removeSection', () => {
+  it('removes an empty section and its metadata', async () => {
+    const fp = await setupFile(SAMPLE_MD.replace('## School', '## Empty\n  - icon: box\n\n## School'));
+    await removeSection(fp, { name: 'Empty' });
+    assert.equal(await readFile(fp, 'utf-8'), SAMPLE_MD);
+  });
+
+  it('removes an empty subcategory', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await moveBookmark(fp, 'https://open.spotify.com', { category: 'School' });
+    await removeSection(fp, { name: 'Music', parent: 'Streaming' });
+    const result = await readAndParse(fp);
+    assert.equal(result.categories[0].subcategories.length, 0);
+    assert.equal(result.categories[0].bookmarks.length, 2);
+  });
+
+  it('rejects sections with bookmarks or subsections with status 409', async () => {
+    const fp = await setupFile(SAMPLE_MD);
+    await assert.rejects(() => removeSection(fp, { name: 'School' }), { status: 409 });
+    await assert.rejects(() => removeSection(fp, { name: 'Music', parent: 'Streaming' }), { status: 409 });
+    await assert.rejects(() => removeSection(fp, { name: 'Streaming' }), { status: 409 });
   });
 });
