@@ -9,7 +9,6 @@ import {
   removeBookmark,
   updateBookmark,
   updateBookmarkAndMove,
-  moveBookmark,
   addSection,
   renameSection,
   removeSection,
@@ -177,11 +176,11 @@ describe('removeBookmark', () => {
     assert.ok(streaming.bookmarks.some((b) => b.title === 'YouTube'));
   });
 
-  it('throws when the bookmark is not found', async () => {
+  it('rejects with status 404 when the bookmark is not found', async () => {
     const fp = await setupFile(SAMPLE_MD);
     await assert.rejects(
       () => removeBookmark(fp, 'https://nonexistent.example.com'),
-      { message: /not found/i }
+      { status: 404 }
     );
   });
 });
@@ -250,18 +249,41 @@ describe('updateBookmark', () => {
 ## Other
 `);
     await updateBookmark(fp, 'https://example.com', { title: 'Updated' });
-    const source = await readFile(fp, 'utf-8');
-    const result = await readAndParse(fp);
-    assert.match(source, /<!-- description note -->/);
-    assert.equal(result.categories[0].bookmarks[0].title, 'Updated');
-    assert.equal(result.categories[0].bookmarks[0].description, 'Example description');
+    assert.match(
+      await readFile(fp, 'utf-8'),
+      /- \[Updated\]\(https:\/\/example\.com\)\n<!-- description note -->\n  - description: Example description\n/,
+    );
   });
 
-  it('throws when the bookmark is not found', async () => {
+  it('keeps blank lines, comments, and metadata in place when changing fields', async () => {
+    const fp = await setupFile(`# Test
+
+## Links
+
+- [Example](https://example.com)
+
+<!-- icon note -->
+  - icon: https://example.com/old.png
+<!-- tags note -->
+  - tags: one
+- [Next](https://next.example.com)
+`);
+    await updateBookmark(fp, 'https://example.com', {
+      icon: 'https://example.com/new.png',
+      tags: null,
+      description: 'Added',
+    });
+    assert.match(
+      await readFile(fp, 'utf-8'),
+      /- \[Example\]\(https:\/\/example\.com\)\n\n<!-- icon note -->\n  - icon: https:\/\/example\.com\/new\.png\n  - description: Added\n<!-- tags note -->\n- \[Next\]/,
+    );
+  });
+
+  it('rejects with status 404 when the bookmark is not found', async () => {
     const fp = await setupFile(SAMPLE_MD);
     await assert.rejects(
       () => updateBookmark(fp, 'https://nonexistent.example.com', { title: 'X' }),
-      { message: /not found/i }
+      { status: 404 }
     );
   });
 
@@ -294,10 +316,10 @@ describe('addBookmark position', () => {
   });
 });
 
-describe('moveBookmark', () => {
+describe('updateBookmarkAndMove', () => {
   it('reorders within a section and keeps metadata with its bookmark', async () => {
     const fp = await setupFile(SAMPLE_MD);
-    await moveBookmark(fp, 'https://www.youtube.com', { category: 'Streaming', position: 0 });
+    await updateBookmarkAndMove(fp, 'https://www.youtube.com', {}, { category: 'Streaming', position: 0 });
     const result = await readAndParse(fp);
     const streaming = result.categories[0];
     assert.deepEqual(streaming.bookmarks.map((b) => b.title), ['YouTube', 'Netflix']);
@@ -307,7 +329,7 @@ describe('moveBookmark', () => {
 
   it('moves to another section at a position with all metadata', async () => {
     const fp = await setupFile(SAMPLE_MD);
-    await moveBookmark(fp, 'https://open.spotify.com', { category: 'School', position: 0 });
+    await updateBookmarkAndMove(fp, 'https://open.spotify.com', {}, { category: 'School', position: 0 });
     const result = await readAndParse(fp);
     assert.equal(result.categories[0].subcategories[0].bookmarks.length, 0);
     const school = result.categories[1].bookmarks;
@@ -332,7 +354,7 @@ describe('moveBookmark', () => {
 
 ## School
 `);
-    await moveBookmark(fp, 'https://documented.example.com', { category: 'School' });
+    await updateBookmarkAndMove(fp, 'https://documented.example.com', {}, { category: 'School' });
     const result = await readAndParse(fp);
     const moved = result.categories[1].bookmarks[0];
     assert.equal(moved.title, 'Documented');
@@ -372,7 +394,7 @@ describe('moveBookmark', () => {
 
   it('appends to a section that does not exist yet', async () => {
     const fp = await setupFile(SAMPLE_MD);
-    await moveBookmark(fp, 'https://www.netflix.com', { category: 'School', subcategory: 'Fun' });
+    await updateBookmarkAndMove(fp, 'https://www.netflix.com', {}, { category: 'School', subcategory: 'Fun' });
     const result = await readAndParse(fp);
     assert.deepEqual(result.categories[0].bookmarks.map((b) => b.title), ['YouTube']);
     assert.equal(result.categories[1].subcategories[0].name, 'Fun');
@@ -382,14 +404,14 @@ describe('moveBookmark', () => {
   it('keeps blank lines around headings when moving into an empty section', async () => {
     const fp = await setupFile(SAMPLE_MD);
     await addSection(fp, { name: 'Podcasts', parent: 'Streaming' });
-    await moveBookmark(fp, 'https://www.youtube.com', { category: 'Streaming', subcategory: 'Podcasts' });
+    await updateBookmarkAndMove(fp, 'https://www.youtube.com', {}, { category: 'Streaming', subcategory: 'Podcasts' });
     assert.match(await readFile(fp, 'utf-8'), /### Podcasts\n\n- \[YouTube\]\(https:\/\/www\.youtube\.com\)\n\n## School/);
   });
 
   it('rejects with status 404 when the bookmark is not found', async () => {
     const fp = await setupFile(SAMPLE_MD);
     await assert.rejects(
-      () => moveBookmark(fp, 'https://nonexistent.example.com', { category: 'School' }),
+      () => updateBookmarkAndMove(fp, 'https://nonexistent.example.com', {}, { category: 'School' }),
       { status: 404 }
     );
   });
@@ -450,7 +472,7 @@ describe('removeSection', () => {
 
   it('removes an empty subcategory', async () => {
     const fp = await setupFile(SAMPLE_MD);
-    await moveBookmark(fp, 'https://open.spotify.com', { category: 'School' });
+    await updateBookmarkAndMove(fp, 'https://open.spotify.com', {}, { category: 'School' });
     await removeSection(fp, { name: 'Music', parent: 'Streaming' });
     const result = await readAndParse(fp);
     assert.equal(result.categories[0].subcategories.length, 0);

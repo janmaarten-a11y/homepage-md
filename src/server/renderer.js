@@ -5,6 +5,8 @@
  * Server-rendered MPA — each route gets a fully formed HTML document.
  */
 
+import { sortPages } from './api.js';
+
 /** Module-level UI icons set per renderPage call. */
 let _uiIcons = {};
 /** Whether the current user can edit (auth disabled or authenticated). */
@@ -386,14 +388,7 @@ function renderAddDialog(categories, currentSlug) {
 function renderNav(pages, currentSlug, defaultPage) {
   if (pages.length <= 1) return '';
 
-  // Place the default page first, then sort the rest alphabetically
-  const sorted = [...pages].sort((a, b) => {
-    if (a.slug === defaultPage) return -1;
-    if (b.slug === defaultPage) return 1;
-    return a.name.localeCompare(b.name);
-  });
-
-  const links = sorted
+  const links = sortPages(pages, defaultPage)
     .map((page) => {
       const ariaCurrent = page.slug === currentSlug ? ' aria-current="page"' : '';
       return `      <a href="/${encodeURIComponent(page.slug)}" class="c-nav__link"${ariaCurrent}>${escapeHtml(page.name)}</a>`;

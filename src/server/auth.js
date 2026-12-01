@@ -73,7 +73,13 @@ function parseCookies(cookieHeader) {
   const cookies = {};
   for (const pair of cookieHeader.split(';')) {
     const [key, ...rest] = pair.trim().split('=');
-    if (key) cookies[key.trim()] = decodeURIComponent(rest.join('=').trim());
+    if (!key) continue;
+    const value = rest.join('=').trim();
+    try {
+      cookies[key.trim()] = decodeURIComponent(value);
+    } catch {
+      cookies[key.trim()] = value;
+    }
   }
   return cookies;
 }

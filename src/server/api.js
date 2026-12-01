@@ -23,12 +23,23 @@ export function sortPages(pages, defaultPage) {
 }
 
 /**
+ * Pick the default page: the configured slug when it exists, otherwise
+ * the first slug in code-unit order (matching the page directory listing).
+ *
+ * @param {string[]} slugs
+ * @param {string} defaultPage
+ * @returns {string|null}
+ */
+export function resolveDefaultPage(slugs, defaultPage) {
+  if (slugs.includes(defaultPage)) return defaultPage;
+  return [...slugs].sort()[0] ?? null;
+}
+
+/**
  * Build the `GET /api/pages` response body.
  */
 export function buildPagesPayload({ pages, defaultPage, themes, authRequired }) {
-  const resolvedDefault = pages.some((p) => p.slug === defaultPage)
-    ? defaultPage
-    : ([...pages].sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)[0]?.slug ?? null);
+  const resolvedDefault = resolveDefaultPage(pages.map((p) => p.slug), defaultPage);
   const sorted = sortPages(pages, resolvedDefault);
   return {
     defaultPage: resolvedDefault,

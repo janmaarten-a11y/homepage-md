@@ -173,33 +173,47 @@ function insertBlock(lines, at, block) {
   lines.splice(at, 0, ...padded);
 }
 
+const METADATA_FIELDS = ['description', 'icon', 'tags'];
+
+function metadataLine(field, value) {
+  const text = Array.isArray(value) ? value.join(', ') : value;
+  return text ? `  - ${field}: ${text}` : null;
+}
+
+/**
+ * Rewrite a bookmark's lines in place: changed metadata stays where it is,
+ * cleared metadata is dropped, and new metadata follows the last existing
+ * metadata line. Comments and blank lines keep their positions.
+ */
 function getUpdatedBookmarkLines(lines, range, updates) {
   const bookmarkMatch = lines[range.start].match(BOOKMARK_RE);
-  const current = {
-    title: bookmarkMatch[1].trim(),
-    url: bookmarkMatch[2].trim(),
-    description: null,
-    icon: null,
-    tags: null,
-  };
+  const title = updates.title ?? bookmarkMatch[1].trim();
+  const url = updates.url ?? bookmarkMatch[2].trim();
+  const result = [`- [${title}](${url})`];
+  const seen = new Set();
+  let lastMetadata = 0;
 
-  for (let i = range.start + 1; i <= range.end; i++) {
-    const metaMatch = lines[i].match(METADATA_RE);
-    if (metaMatch) current[metaMatch[1]] = metaMatch[2].trim();
+  for (const line of lines.slice(range.start + 1, range.end + 1)) {
+    const field = line.match(METADATA_RE)?.[1];
+    if (!field) {
+      result.push(line);
+      continue;
+    }
+    const replaced = updates[field] !== undefined;
+    const next = replaced ? (seen.has(field) ? null : metadataLine(field, updates[field])) : line;
+    seen.add(field);
+    if (next) {
+      result.push(next);
+      lastMetadata = result.length - 1;
+    }
   }
 
-  const updated = {
-    title: updates.title ?? current.title,
-    url: updates.url ?? current.url,
-    description: updates.description !== undefined ? updates.description : current.description,
-    icon: updates.icon !== undefined ? updates.icon : current.icon,
-    tags: updates.tags !== undefined ? updates.tags : current.tags,
-  };
-
-  const preserved = lines
-    .slice(range.start + 1, range.end + 1)
-    .filter((line) => !METADATA_RE.test(line));
-  return [...bookmarkToLines(updated), ...preserved];
+  const added = METADATA_FIELDS
+    .filter((field) => !seen.has(field) && updates[field] !== undefined)
+    .map((field) => metadataLine(field, updates[field]))
+    .filter(Boolean);
+  result.splice(lastMetadata + 1, 0, ...added);
+  return result;
 }
 
 function moveBookmarkRange(lines, range, target) {
@@ -241,7 +255,7 @@ export async function removeBookmark(filePath, url) {
   const range = findBookmarkRange(lines, url);
 
   if (!range) {
-    throw new Error(`Bookmark not found: ${url}`);
+    throw writerError(`Bookmark not found: ${url}`, 404);
   }
 
   lines.splice(range.start, range.end - range.start + 1);
@@ -262,7 +276,7 @@ export async function updateBookmark(filePath, url, updates) {
   const range = findBookmarkRange(lines, url);
 
   if (!range) {
-    throw new Error(`Bookmark not found: ${url}`);
+    throw writerError(`Bookmark not found: ${url}`, 404);
   }
 
   const newLines = getUpdatedBookmarkLines(lines, range, updates);
@@ -296,29 +310,6 @@ export async function updateBookmarkAndMove(filePath, url, updates, target) {
   }
 
   moveBookmarkRange(lines, range, target);
-  await atomicWriteFile(filePath, lines.join('\n'));
-}
-
-/**
- * Move a bookmark (with its metadata lines) to a section, creating the
- * category or subcategory heading if it doesn't exist.
- *
- * @param {string} filePath - Absolute path to the .md file
- * @param {string} url - The bookmark URL (used as identifier)
- * @param {object} target - { category, subcategory?, position? }
- *   `position` is the final 0-based index among the section's bookmarks; omit it to append.
- */
-export async function moveBookmark(filePath, url, target) {
-  const source = await readFile(filePath, 'utf-8');
-  const lines = source.split('\n');
-  const range = findBookmarkRange(lines, url);
-
-  if (!range) {
-    throw writerError(`Bookmark not found: ${url}`, 404);
-  }
-
-  moveBookmarkRange(lines, range, target);
-
   await atomicWriteFile(filePath, lines.join('\n'));
 }
 

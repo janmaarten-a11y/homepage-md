@@ -63,4 +63,10 @@ describe('isAuthenticated', () => {
     const req = mockRequest({ authorization: 'Bearertest-secret' });
     assert.equal(isAuthenticated(req), false);
   });
+
+  it('ignores malformed percent-encoding in other cookies', () => {
+    config.authToken = 'test-secret';
+    const req = mockRequest({ cookie: 'broken=%E0; auth_token=test-secret' });
+    assert.equal(isAuthenticated(req), true);
+  });
 });

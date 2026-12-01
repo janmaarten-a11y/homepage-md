@@ -220,7 +220,6 @@ All write endpoints require `AUTH_TOKEN` when configured. Pages with `access: op
 
 Adding or moving a bookmark accepts an optional `position`: the bookmark's 0-based index among the section's bookmarks. Without it, the bookmark goes to the end of the section. Section names that already exist return 409, and removing a section that still holds bookmarks or subsections returns 409.
 
-
 ### Self-hosted browser extension updates
 
 Files in `EXTENSION_UPDATES_DIR` (default `./config/extension`) are served at `/extension/`. A self-hosted, signed browser extension can point its `update_url` at `/extension/updates.json` and keep its `.xpi` files in the same folder. The folder is optional; requests return 404 when it does not exist.

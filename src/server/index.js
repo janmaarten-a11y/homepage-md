@@ -19,7 +19,7 @@ import { isAuthenticated, sendUnauthorized, isAuthRequired, setAuthCookie, clear
 import { fetchMetadata } from './metadata.js';
 import { fetchWeather, clearWeatherCache } from './weather.js';
 import { loadIconIndex, getIcon, getIcons } from './lucide.js';
-import { buildPagesPayload, buildPagePayload } from './api.js';
+import { buildPagesPayload, buildPagePayload, resolveDefaultPage } from './api.js';
 
 /** Lucide icon names used in the weather panel (sent to client as 16px). */
 const WEATHER_ICON_NAMES = [
@@ -124,12 +124,13 @@ async function getThemeList() {
 
 /**
  * Get all .md filenames (without extension) from the bookmarks directory.
+ * Dotfiles (such as macOS `._*.md` metadata files) are skipped.
  */
 async function getPageSlugs() {
   try {
     const files = await readdir(config.bookmarksDir);
     return files
-      .filter((f) => f.endsWith('.md'))
+      .filter((f) => f.endsWith('.md') && !f.startsWith('.'))
       .map((f) => f.replace(/\.md$/, ''))
       .sort();
   } catch {
@@ -590,7 +591,7 @@ async function handleApiBookmark(req, res, slug) {
     res.writeHead(405);
     res.end('Method not allowed');
   } catch (err) {
-    const status = err.status ?? (err.message.includes('not found') ? 404 : 500);
+    const status = err.status ?? (err instanceof SyntaxError ? 400 : 500);
     sendJSON(res, status, { error: err.message });
   }
 }
@@ -685,7 +686,13 @@ async function handleApiMetadata(req, res) {
 
 async function handleRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
-  const pathname = decodeURIComponent(url.pathname);
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    sendJSON(res, 400, { error: 'Malformed URL' });
+    return;
+  }
 
   // SSE endpoint
   if (pathname === '/api/events') {
@@ -703,6 +710,10 @@ async function handleRequest(req, res) {
   const weatherMatch = pathname.match(/^\/api\/weather\/([^/]+)$/);
   if (weatherMatch && req.method === 'GET') {
     const slug = weatherMatch[1];
+    if (!(await getPageSlugs()).includes(slug)) {
+      sendJSON(res, 404, { error: 'Page not found' });
+      return;
+    }
     const locale = req.headers['accept-language']?.split(',')[0] || '';
     const refresh = url.searchParams.has('refresh');
     if (refresh) {
@@ -734,15 +745,11 @@ async function handleRequest(req, res) {
   const locationMatch = pathname.match(/^\/api\/location\/([^/]+)$/);
   if (locationMatch && req.method === 'PUT') {
     const locSlug = locationMatch[1];
-    // Check auth — pages with access: open bypass auth
-    if (!isAuthenticated(req)) {
-      try {
-        const pd = await loadPage(locSlug);
-        if (pd.access !== 'open') { sendUnauthorized(res); return; }
-      } catch { sendUnauthorized(res); return; }
+    if (!(await getPageSlugs()).includes(locSlug)) {
+      sendJSON(res, 404, { error: 'Page not found' });
+      return;
     }
-    if (!hasCsrfHeader(req)) { sendJSON(res, 403, { error: 'Missing CSRF header' }); return; }
-    if (isRateLimited(req, RATE_LIMIT_MAX_WRITES)) { sendJSON(res, 429, { error: 'Too many requests' }); return; }
+    if (!(await authorizeWrite(req, res, locSlug))) return;
 
     const filePath = join(config.bookmarksDir, `${locSlug}.md`);
     try {
@@ -752,7 +759,7 @@ async function handleRequest(req, res) {
       clearWeatherCache();
       sendJSON(res, 200, { ok: true });
     } catch (err) {
-      sendJSON(res, 500, { error: err.message });
+      sendJSON(res, err instanceof SyntaxError ? 400 : 500, { error: err.message });
     }
     return;
   }
@@ -917,13 +924,8 @@ async function handleRequest(req, res) {
   // Page routes
   if (req.method === 'GET') {
     const slugs = await getPageSlugs();
-    let slug;
-
-    if (pathname === '/') {
-      slug = slugs.includes(config.defaultPage) ? config.defaultPage : slugs[0];
-    } else {
-      slug = pathname.slice(1);
-    }
+    const defaultPage = resolveDefaultPage(slugs, config.defaultPage);
+    const slug = pathname === '/' ? defaultPage : pathname.slice(1);
 
     if (!slug || !slugs.includes(slug)) {
       res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -946,13 +948,18 @@ async function handleRequest(req, res) {
       // Read theme preference from cookie (avoids FOUC)
       const cookieHeader = req.headers.cookie || '';
       const themeMatch = cookieHeader.match(/(?:^|;\s*)homepage-md-theme=([^;]+)/);
-      const activeTheme = themeMatch ? decodeURIComponent(themeMatch[1]) : 'default';
+      let activeTheme = 'default';
+      try {
+        if (themeMatch) activeTheme = decodeURIComponent(themeMatch[1]);
+      } catch {
+        // Keep the default theme when the cookie value is malformed
+      }
 
       // Determine if this page allows editing
       const pageIsOpen = pageData.access === 'open';
       const authed = isAuthenticated(req);
 
-      const html = renderPage(pageData, { pages, currentSlug: slug, faviconUrls, categoryIcons, weatherIcons, uiIcons, defaultPage: config.defaultPage, footerContent, themes, activeTheme, authRequired: isAuthRequired(), authenticated: authed || pageIsOpen, bangs });
+      const html = renderPage(pageData, { pages, currentSlug: slug, faviconUrls, categoryIcons, weatherIcons, uiIcons, defaultPage, footerContent, themes, activeTheme, authRequired: isAuthRequired(), authenticated: authed || pageIsOpen, bangs });
 
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(html);
@@ -972,7 +979,16 @@ async function handleRequest(req, res) {
 // Start
 // ---------------------------------------------------------------------------
 
-const server = createServer(handleRequest);
+const server = createServer((req, res) => {
+  handleRequest(req, res).catch((err) => {
+    console.error(`Unhandled error for ${req.method} ${req.url}:`, err);
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    sendJSON(res, 500, { error: 'Internal server error' });
+  });
+});
 
 server.listen(config.port, () => {
   console.log(`HomepageMD running at http://localhost:${config.port}`);
