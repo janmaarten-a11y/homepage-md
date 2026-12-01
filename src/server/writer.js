@@ -50,9 +50,9 @@ function findBookmarkRange(lines, url) {
     const match = lines[i].match(BOOKMARK_RE);
     if (match && match[2].trim() === url) {
       let end = i;
-      // Include subsequent metadata lines
-      while (end + 1 < lines.length && lines[end + 1].match(METADATA_RE)) {
-        end++;
+      for (let next = i + 1; next < lines.length; next++) {
+        if (HEADING_RE.test(lines[next]) || BOOKMARK_RE.test(lines[next])) break;
+        if (METADATA_RE.test(lines[next])) end = next;
       }
       return { start: i, end };
     }
@@ -173,6 +173,44 @@ function insertBlock(lines, at, block) {
   lines.splice(at, 0, ...padded);
 }
 
+function getUpdatedBookmarkLines(lines, range, updates) {
+  const bookmarkMatch = lines[range.start].match(BOOKMARK_RE);
+  const current = {
+    title: bookmarkMatch[1].trim(),
+    url: bookmarkMatch[2].trim(),
+    description: null,
+    icon: null,
+    tags: null,
+  };
+
+  for (let i = range.start + 1; i <= range.end; i++) {
+    const metaMatch = lines[i].match(METADATA_RE);
+    if (metaMatch) current[metaMatch[1]] = metaMatch[2].trim();
+  }
+
+  const updated = {
+    title: updates.title ?? current.title,
+    url: updates.url ?? current.url,
+    description: updates.description !== undefined ? updates.description : current.description,
+    icon: updates.icon !== undefined ? updates.icon : current.icon,
+    tags: updates.tags !== undefined ? updates.tags : current.tags,
+  };
+
+  const preserved = lines
+    .slice(range.start + 1, range.end + 1)
+    .filter((line) => !METADATA_RE.test(line));
+  return [...bookmarkToLines(updated), ...preserved];
+}
+
+function moveBookmarkRange(lines, range, target) {
+  const moved = lines.splice(range.start, range.end - range.start + 1);
+  if (lines[range.start - 1]?.trim() === '' && lines[range.start]?.trim() === '') {
+    lines.splice(range.start, 1);
+  }
+  const insertAt = resolveInsertion(lines, target);
+  insertBlock(lines, insertAt, moved);
+}
+
 /**
  * Add a bookmark to a Markdown file under the specified category and subcategory.
  * Creates the category/subcategory heading if it doesn't exist.
@@ -227,36 +265,37 @@ export async function updateBookmark(filePath, url, updates) {
     throw new Error(`Bookmark not found: ${url}`);
   }
 
-  // Parse the current bookmark from its lines
-  const bookmarkMatch = lines[range.start].match(BOOKMARK_RE);
-  const current = {
-    title: bookmarkMatch[1].trim(),
-    url: bookmarkMatch[2].trim(),
-    description: null,
-    icon: null,
-    tags: null,
-  };
-
-  for (let i = range.start + 1; i <= range.end; i++) {
-    const metaMatch = lines[i].match(METADATA_RE);
-    if (metaMatch) {
-      current[metaMatch[1]] = metaMatch[2].trim();
-    }
-  }
-
-  // Apply updates
-  const updated = {
-    title: updates.title ?? current.title,
-    url: updates.url ?? current.url,
-    description: updates.description !== undefined ? updates.description : current.description,
-    icon: updates.icon !== undefined ? updates.icon : current.icon,
-    tags: updates.tags !== undefined ? updates.tags : current.tags,
-  };
-
-  // Replace old lines with new
-  const newLines = bookmarkToLines(updated);
+  const newLines = getUpdatedBookmarkLines(lines, range, updates);
   lines.splice(range.start, range.end - range.start + 1, ...newLines);
 
+  await atomicWriteFile(filePath, lines.join('\n'));
+}
+
+/**
+ * Update and move a bookmark in one write, identifying it by its original URL.
+ *
+ * @param {string} filePath - Absolute path to the .md file
+ * @param {string} url - The current bookmark URL (used as identifier)
+ * @param {object} updates - Bookmark fields to update
+ * @param {object} target - { category, subcategory?, position? }
+ */
+export async function updateBookmarkAndMove(filePath, url, updates, target) {
+  const source = await readFile(filePath, 'utf-8');
+  const lines = source.split('\n');
+  const range = findBookmarkRange(lines, url);
+
+  if (!range) {
+    throw writerError(`Bookmark not found: ${url}`, 404);
+  }
+
+  const hasUpdates = Object.values(updates).some((value) => value !== undefined);
+  if (hasUpdates) {
+    const updatedLines = getUpdatedBookmarkLines(lines, range, updates);
+    lines.splice(range.start, range.end - range.start + 1, ...updatedLines);
+    range.end = range.start + updatedLines.length - 1;
+  }
+
+  moveBookmarkRange(lines, range, target);
   await atomicWriteFile(filePath, lines.join('\n'));
 }
 
@@ -278,12 +317,7 @@ export async function moveBookmark(filePath, url, target) {
     throw writerError(`Bookmark not found: ${url}`, 404);
   }
 
-  const moved = lines.splice(range.start, range.end - range.start + 1);
-  if (lines[range.start - 1]?.trim() === '' && lines[range.start]?.trim() === '') {
-    lines.splice(range.start, 1);
-  }
-  const insertAt = resolveInsertion(lines, target);
-  insertBlock(lines, insertAt, moved);
+  moveBookmarkRange(lines, range, target);
 
   await atomicWriteFile(filePath, lines.join('\n'));
 }

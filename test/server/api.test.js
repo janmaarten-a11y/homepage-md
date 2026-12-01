@@ -21,6 +21,20 @@ describe('buildPagesPayload', () => {
     assert.equal(result.authRequired, true);
   });
 
+  it('uses slug order for the fallback default before sorting navigation by name', () => {
+    const result = buildPagesPayload({
+      pages: [
+        { slug: 'zebra', name: 'Alpha' },
+        { slug: 'apple', name: 'Zulu' },
+      ],
+      defaultPage: 'missing',
+      themes: [],
+      authRequired: false,
+    });
+    assert.equal(result.defaultPage, 'apple');
+    assert.deepEqual(result.pages.map((page) => page.slug), ['apple', 'zebra']);
+  });
+
   it('returns a null default page when there are no pages', () => {
     const result = buildPagesPayload({ pages: [], defaultPage: 'homepage', themes: [], authRequired: false });
     assert.equal(result.defaultPage, null);

@@ -9,7 +9,7 @@ import {
   addBookmark,
   removeBookmark,
   updateBookmark,
-  moveBookmark,
+  updateBookmarkAndMove,
   updateLocation,
   addSection,
   renameSection,
@@ -563,16 +563,14 @@ async function handleApiBookmark(req, res, slug) {
         icon: body.icon,
         tags: body.tags,
       };
-      if (!body.category || Object.values(updates).some((value) => value !== undefined)) {
-        await updateBookmark(filePath, body.url, updates);
-      }
-      // If category is provided, move the bookmark (to the end unless a position is given)
       if (body.category) {
-        await moveBookmark(filePath, body.newUrl || body.url, {
+        await updateBookmarkAndMove(filePath, body.url, updates, {
           category: sanitizeCategoryName(body.category),
           subcategory: sanitizeCategoryName(body.subcategory) || null,
           position,
         });
+      } else {
+        await updateBookmark(filePath, body.url, updates);
       }
       sendJSON(res, 200, { ok: true });
       return;
@@ -702,7 +700,7 @@ async function handleRequest(req, res) {
   }
 
   // API: weather data for a page's location
-  const weatherMatch = pathname.match(/^\/api\/weather\/([a-zA-Z0-9_-]+)$/);
+  const weatherMatch = pathname.match(/^\/api\/weather\/([^/]+)$/);
   if (weatherMatch && req.method === 'GET') {
     const slug = weatherMatch[1];
     const locale = req.headers['accept-language']?.split(',')[0] || '';
@@ -733,7 +731,7 @@ async function handleRequest(req, res) {
   }
 
   // API: update location — PUT /api/location/{slug}
-  const locationMatch = pathname.match(/^\/api\/location\/([a-zA-Z0-9_-]+)$/);
+  const locationMatch = pathname.match(/^\/api\/location\/([^/]+)$/);
   if (locationMatch && req.method === 'PUT') {
     const locSlug = locationMatch[1];
     // Check auth — pages with access: open bypass auth
@@ -816,7 +814,7 @@ async function handleRequest(req, res) {
   }
 
   // API: page data — GET /api/pages/{slug}
-  const pageApiMatch = pathname.match(/^\/api\/pages\/([a-zA-Z0-9_-]+)$/);
+  const pageApiMatch = pathname.match(/^\/api\/pages\/([^/]+)$/);
   if (pageApiMatch && req.method === 'GET') {
     const slug = pageApiMatch[1];
     const slugs = await getPageSlugs();
@@ -843,7 +841,7 @@ async function handleRequest(req, res) {
   }
 
   // API: bookmark CRUD — /api/bookmarks/{slug}
-  const apiMatch = pathname.match(/^\/api\/bookmarks\/([a-zA-Z0-9_-]+)$/);
+  const apiMatch = pathname.match(/^\/api\/bookmarks\/([^/]+)$/);
   if (apiMatch) {
     const slug = apiMatch[1];
     const slugs = await getPageSlugs();
@@ -856,7 +854,7 @@ async function handleRequest(req, res) {
   }
 
   // API: section create/rename/delete — /api/sections/{slug}
-  const sectionMatch = pathname.match(/^\/api\/sections\/([a-zA-Z0-9_-]+)$/);
+  const sectionMatch = pathname.match(/^\/api\/sections\/([^/]+)$/);
   if (sectionMatch) {
     const slug = sectionMatch[1];
     const slugs = await getPageSlugs();

@@ -8,6 +8,7 @@ import {
   addBookmark,
   removeBookmark,
   updateBookmark,
+  updateBookmarkAndMove,
   moveBookmark,
   addSection,
   renameSection,
@@ -237,6 +238,25 @@ describe('updateBookmark', () => {
     assert.equal(spotify.icon, 'https://example.com/spotify.png');
   });
 
+  it('preserves comments between metadata when updating a bookmark', async () => {
+    const fp = await setupFile(`# Test
+
+## Links
+
+- [Example](https://example.com)
+<!-- description note -->
+  - description: Example description
+
+## Other
+`);
+    await updateBookmark(fp, 'https://example.com', { title: 'Updated' });
+    const source = await readFile(fp, 'utf-8');
+    const result = await readAndParse(fp);
+    assert.match(source, /<!-- description note -->/);
+    assert.equal(result.categories[0].bookmarks[0].title, 'Updated');
+    assert.equal(result.categories[0].bookmarks[0].description, 'Example description');
+  });
+
   it('throws when the bookmark is not found', async () => {
     const fp = await setupFile(SAMPLE_MD);
     await assert.rejects(
@@ -294,6 +314,60 @@ describe('moveBookmark', () => {
     assert.deepEqual(school.map((b) => b.title), ['Spotify', 'School Portal']);
     assert.equal(school[0].description, 'Family plan');
     assert.equal(school[0].icon, 'https://example.com/spotify.png');
+  });
+
+  it('moves metadata separated from its bookmark by blank lines and comments', async () => {
+    const fp = await setupFile(`# Test
+
+## Streaming
+
+- [Documented](https://documented.example.com)
+
+<!-- bookmark metadata -->
+  - description: Keep this with the bookmark
+<!-- more metadata -->
+  - icon: https://example.com/documented.png
+  - tags: saved, useful
+- [Next](https://next.example.com)
+
+## School
+`);
+    await moveBookmark(fp, 'https://documented.example.com', { category: 'School' });
+    const result = await readAndParse(fp);
+    const moved = result.categories[1].bookmarks[0];
+    assert.equal(moved.title, 'Documented');
+    assert.equal(moved.description, 'Keep this with the bookmark');
+    assert.equal(moved.icon, 'https://example.com/documented.png');
+    assert.deepEqual(moved.tags, ['saved', 'useful']);
+    assert.deepEqual(result.categories[0].bookmarks.map((bookmark) => bookmark.title), ['Next']);
+  });
+
+  it('updates and moves the original bookmark when its new URL already exists', async () => {
+    const fp = await setupFile(`# Test
+
+## Streaming
+
+- [Original](https://original.example.com)
+
+## School
+
+- [Existing](https://existing.example.com)
+`);
+    await updateBookmarkAndMove(
+      fp,
+      'https://original.example.com',
+      { url: 'https://existing.example.com' },
+      { category: 'School' },
+    );
+    const result = await readAndParse(fp);
+    assert.deepEqual(result.categories[0].bookmarks, []);
+    assert.deepEqual(
+      result.categories[1].bookmarks.map(({ title, url }) => ({ title, url })),
+      [
+        { title: 'Existing', url: 'https://existing.example.com' },
+        { title: 'Original', url: 'https://existing.example.com' },
+      ],
+    );
   });
 
   it('appends to a section that does not exist yet', async () => {

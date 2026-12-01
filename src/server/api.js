@@ -16,8 +16,8 @@ const DEFAULT_FAVICON = '/icons/default.svg';
  */
 export function sortPages(pages, defaultPage) {
   return [...pages].sort((a, b) => {
-    if (a.slug === defaultPage) return -1;
-    if (b.slug === defaultPage) return 1;
+    if (a.slug === defaultPage && b.slug !== defaultPage) return -1;
+    if (b.slug === defaultPage && a.slug !== defaultPage) return 1;
     return a.name.localeCompare(b.name);
   });
 }
@@ -26,10 +26,10 @@ export function sortPages(pages, defaultPage) {
  * Build the `GET /api/pages` response body.
  */
 export function buildPagesPayload({ pages, defaultPage, themes, authRequired }) {
-  const sorted = sortPages(pages, defaultPage);
-  const resolvedDefault = sorted.some((p) => p.slug === defaultPage)
+  const resolvedDefault = pages.some((p) => p.slug === defaultPage)
     ? defaultPage
-    : (sorted[0]?.slug ?? null);
+    : ([...pages].sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)[0]?.slug ?? null);
+  const sorted = sortPages(pages, resolvedDefault);
   return {
     defaultPage: resolvedDefault,
     pages: sorted.map((p) => ({ slug: p.slug, name: p.name })),
