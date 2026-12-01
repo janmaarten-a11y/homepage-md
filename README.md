@@ -100,6 +100,7 @@ All configuration is via environment variables. Copy `.env.example` to `.env` an
 | `FAVICON_CACHE_DIR` | `./favicon-cache` | Path to the favicon cache |
 | `CUSTOM_CSS_PATH` | `./config/custom.css` | Path to the user CSS overrides file |
 | `THEMES_DIR` | `./themes` | Path to the themes directory |
+| `EXTENSION_UPDATES_DIR` | `./config/extension` | Folder served at `/extension/` for self-hosted extension updates |
 | `FOOTER_PATH` | `./config/footer.md` | Path to the footer Markdown file |
 | `BANGS_PATH` | `./config/bangs.md` | Path to the search shortcuts file |
 | `AUTH_TOKEN` | *(none)* | Shared passphrase for write endpoints (disabled by default) |
@@ -203,14 +204,25 @@ All write endpoints require `AUTH_TOKEN` when configured. Pages with `access: op
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/{slug}` | Render a bookmark page |
+| `GET` | `/api/pages` | List pages, themes, and whether auth is required (JSON) |
+| `GET` | `/api/pages/{slug}` | One page's bookmarks as JSON |
+| `GET` | `/api/bangs` | Search shortcuts as JSON |
 | `POST` | `/api/bookmarks/{slug}` | Add a bookmark |
-| `PUT` | `/api/bookmarks/{slug}` | Update a bookmark |
+| `PUT` | `/api/bookmarks/{slug}` | Update a bookmark, or move it with `category` (and optional `subcategory`) |
 | `DELETE` | `/api/bookmarks/{slug}` | Remove a bookmark |
+| `POST` | `/api/sections/{slug}` | Add an empty section (`name`, optional `parent` for a subsection) |
+| `PUT` | `/api/sections/{slug}` | Rename a section (`name`, optional `parent`, `newName`) |
+| `DELETE` | `/api/sections/{slug}` | Remove an empty section (`name`, optional `parent`) |
 | `POST` | `/api/metadata` | Fetch title and description from a URL |
 | `GET` | `/api/weather/{slug}` | Weather data for a page's location |
 | `PUT` | `/api/location/{slug}` | Update the location for a page |
 | `GET` | `/api/events` | Server-Sent Events stream for live updates |
 
+Adding or moving a bookmark accepts an optional `position`: the bookmark's 0-based index among the section's bookmarks. Without it, the bookmark goes to the end of the section. Section names that already exist return 409, and removing a section that still holds bookmarks or subsections returns 409.
+
+### Self-hosted browser extension updates
+
+Files in `EXTENSION_UPDATES_DIR` (default `./config/extension`) are served at `/extension/`. A self-hosted, signed browser extension can point its `update_url` at `/extension/updates.json` and keep its `.xpi` files in the same folder. The folder is optional; requests return 404 when it does not exist.
 
 ## Development
 

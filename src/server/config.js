@@ -8,6 +8,7 @@ const config = {
   footerPath: process.env.FOOTER_PATH || './config/footer.md',
   bangsPath: process.env.BANGS_PATH || './config/bangs.md',
   themesDir: process.env.THEMES_DIR || './themes',
+  extensionUpdatesDir: process.env.EXTENSION_UPDATES_DIR || './config/extension',
   authToken: process.env.AUTH_TOKEN || null,
   authCookieDays: parseInt(process.env.AUTH_COOKIE_DAYS || '30', 10),
   faviconTtlDays: parseInt(process.env.FAVICON_TTL_DAYS || '7', 10),

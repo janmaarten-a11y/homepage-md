@@ -5,11 +5,21 @@ import { config } from './config.js';
 import { parseMarkdown, parseBangs } from './parser.js';
 import { renderPage } from './renderer.js';
 import { getFaviconUrl, refreshFavicons, extractDomain, cleanFaviconCache } from './favicon.js';
-import { addBookmark, removeBookmark, updateBookmark, updateLocation } from './writer.js';
+import {
+  addBookmark,
+  removeBookmark,
+  updateBookmark,
+  updateBookmarkAndMove,
+  updateLocation,
+  addSection,
+  renameSection,
+  removeSection,
+} from './writer.js';
 import { isAuthenticated, sendUnauthorized, isAuthRequired, setAuthCookie, clearAuthCookie } from './auth.js';
 import { fetchMetadata } from './metadata.js';
 import { fetchWeather, clearWeatherCache } from './weather.js';
 import { loadIconIndex, getIcon, getIcons } from './lucide.js';
+import { buildPagesPayload, buildPagePayload, resolveDefaultPage } from './api.js';
 
 /** Lucide icon names used in the weather panel (sent to client as 16px). */
 const WEATHER_ICON_NAMES = [
@@ -58,6 +68,7 @@ const CONTENT_TYPES = {
   '.ico': 'image/x-icon',
   '.webp': 'image/webp',
   '.json': 'application/json',
+  '.xpi': 'application/x-xpinstall',
 };
 
 const sseClients = new Set();
@@ -113,12 +124,13 @@ async function getThemeList() {
 
 /**
  * Get all .md filenames (without extension) from the bookmarks directory.
+ * Dotfiles (such as macOS `._*.md` metadata files) are skipped.
  */
 async function getPageSlugs() {
   try {
     const files = await readdir(config.bookmarksDir);
     return files
-      .filter((f) => f.endsWith('.md'))
+      .filter((f) => f.endsWith('.md') && !f.startsWith('.'))
       .map((f) => f.replace(/\.md$/, ''))
       .sort();
   } catch {
@@ -442,34 +454,53 @@ function sanitizeCategoryName(name) {
   return name.replace(/[\n\r]/g, ' ').replace(/^#+\s*/, '').trim();
 }
 
-// ---------------------------------------------------------------------------
-// API handlers
-// ---------------------------------------------------------------------------
+/**
+ * Parse an optional 0-based position. Returns undefined when absent,
+ * or null when the value is not a non-negative integer.
+ */
+function parsePosition(value) {
+  if (value === undefined || value === null) return undefined;
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
 
-async function handleApiBookmark(req, res, slug) {
-  // Check auth — pages with access: open bypass auth
+/**
+ * Check auth, CSRF, and the write rate limit for a page.
+ * Pages with access: open bypass auth. Sends the error response and
+ * returns false when the request may not write.
+ */
+async function authorizeWrite(req, res, slug) {
   if (!isAuthenticated(req)) {
     try {
       const pageData = await loadPage(slug);
       if (pageData.access !== 'open') {
         sendUnauthorized(res);
-        return;
+        return false;
       }
     } catch {
       sendUnauthorized(res);
-      return;
+      return false;
     }
   }
 
   if (!hasCsrfHeader(req)) {
     sendJSON(res, 403, { error: 'Missing CSRF header' });
-    return;
+    return false;
   }
 
   if (isRateLimited(req, RATE_LIMIT_MAX_WRITES)) {
     sendJSON(res, 429, { error: 'Too many requests' });
-    return;
+    return false;
   }
+
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// API handlers
+// ---------------------------------------------------------------------------
+
+async function handleApiBookmark(req, res, slug) {
+  if (!(await authorizeWrite(req, res, slug))) return;
 
   const filePath = join(config.bookmarksDir, `${slug}.md`);
 
@@ -488,6 +519,11 @@ async function handleApiBookmark(req, res, slug) {
         sendJSON(res, 400, { error: 'Icon URL must use http or https protocol' });
         return;
       }
+      const position = parsePosition(body.position);
+      if (position === null) {
+        sendJSON(res, 400, { error: 'Position must be a non-negative integer' });
+        return;
+      }
       await addBookmark(filePath, {
         title: body.title,
         url: body.url,
@@ -496,6 +532,7 @@ async function handleApiBookmark(req, res, slug) {
         tags: body.tags || null,
         category: sanitizeCategoryName(body.category),
         subcategory: sanitizeCategoryName(body.subcategory) || null,
+        position,
       });
       sendJSON(res, 201, { ok: true });
       return;
@@ -515,44 +552,26 @@ async function handleApiBookmark(req, res, slug) {
         sendJSON(res, 400, { error: 'Icon URL must use http or https protocol' });
         return;
       }
-      // If category is provided, move the bookmark (remove + add)
+      const position = parsePosition(body.position);
+      if (position === null || (position !== undefined && !body.category)) {
+        sendJSON(res, 400, { error: 'Position must be a non-negative integer and requires a category' });
+        return;
+      }
+      const updates = {
+        title: body.title,
+        url: body.newUrl,
+        description: body.description,
+        icon: body.icon,
+        tags: body.tags,
+      };
       if (body.category) {
-        const { parseMarkdown } = await import('./parser.js');
-        const source = await readFile(filePath, 'utf-8');
-        const pageData = parseMarkdown(source);
-        // Find the current bookmark data
-        let current = null;
-        for (const cat of pageData.categories) {
-          current = cat.bookmarks.find((b) => b.url === body.url);
-          if (current) break;
-          for (const sub of cat.subcategories) {
-            current = sub.bookmarks.find((b) => b.url === body.url);
-            if (current) break;
-          }
-          if (current) break;
-        }
-        if (!current) {
-          sendJSON(res, 404, { error: 'Bookmark not found' });
-          return;
-        }
-        await removeBookmark(filePath, body.url);
-        await addBookmark(filePath, {
-          title: body.title ?? current.title,
-          url: body.newUrl ?? current.url,
-          description: body.description !== undefined ? body.description : current.description,
-          icon: body.icon !== undefined ? body.icon : current.icon,
-          tags: body.tags !== undefined ? body.tags : (current.tags || []).join(', '),
+        await updateBookmarkAndMove(filePath, body.url, updates, {
           category: sanitizeCategoryName(body.category),
           subcategory: sanitizeCategoryName(body.subcategory) || null,
+          position,
         });
       } else {
-        await updateBookmark(filePath, body.url, {
-          title: body.title,
-          url: body.newUrl,
-          description: body.description,
-          icon: body.icon,
-          tags: body.tags,
-        });
+        await updateBookmark(filePath, body.url, updates);
       }
       sendJSON(res, 200, { ok: true });
       return;
@@ -572,7 +591,52 @@ async function handleApiBookmark(req, res, slug) {
     res.writeHead(405);
     res.end('Method not allowed');
   } catch (err) {
-    const status = err.message.includes('not found') ? 404 : 500;
+    const status = err.status ?? (err instanceof SyntaxError ? 400 : 500);
+    sendJSON(res, status, { error: err.message });
+  }
+}
+
+async function handleApiSection(req, res, slug) {
+  if (!(await authorizeWrite(req, res, slug))) return;
+
+  if (!['POST', 'PUT', 'DELETE'].includes(req.method)) {
+    res.writeHead(405);
+    res.end('Method not allowed');
+    return;
+  }
+
+  const filePath = join(config.bookmarksDir, `${slug}.md`);
+
+  try {
+    const body = JSON.parse(await readBody(req));
+    const name = sanitizeCategoryName(body.name);
+    const parent = sanitizeCategoryName(body.parent) || null;
+    if (!name) {
+      sendJSON(res, 400, { error: 'Missing required field: name' });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      await addSection(filePath, { name, parent });
+      sendJSON(res, 201, { ok: true });
+      return;
+    }
+
+    if (req.method === 'PUT') {
+      const newName = sanitizeCategoryName(body.newName);
+      if (!newName) {
+        sendJSON(res, 400, { error: 'Missing required field: newName' });
+        return;
+      }
+      await renameSection(filePath, { name, parent, newName });
+      sendJSON(res, 200, { ok: true });
+      return;
+    }
+
+    await removeSection(filePath, { name, parent });
+    sendJSON(res, 200, { ok: true });
+  } catch (err) {
+    const status = err.status ?? (err instanceof SyntaxError ? 400 : 500);
     sendJSON(res, status, { error: err.message });
   }
 }
@@ -622,7 +686,13 @@ async function handleApiMetadata(req, res) {
 
 async function handleRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
-  const pathname = decodeURIComponent(url.pathname);
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    sendJSON(res, 400, { error: 'Malformed URL' });
+    return;
+  }
 
   // SSE endpoint
   if (pathname === '/api/events') {
@@ -637,9 +707,13 @@ async function handleRequest(req, res) {
   }
 
   // API: weather data for a page's location
-  const weatherMatch = pathname.match(/^\/api\/weather\/([a-zA-Z0-9_-]+)$/);
+  const weatherMatch = pathname.match(/^\/api\/weather\/([^/]+)$/);
   if (weatherMatch && req.method === 'GET') {
     const slug = weatherMatch[1];
+    if (!(await getPageSlugs()).includes(slug)) {
+      sendJSON(res, 404, { error: 'Page not found' });
+      return;
+    }
     const locale = req.headers['accept-language']?.split(',')[0] || '';
     const refresh = url.searchParams.has('refresh');
     if (refresh) {
@@ -668,18 +742,14 @@ async function handleRequest(req, res) {
   }
 
   // API: update location — PUT /api/location/{slug}
-  const locationMatch = pathname.match(/^\/api\/location\/([a-zA-Z0-9_-]+)$/);
+  const locationMatch = pathname.match(/^\/api\/location\/([^/]+)$/);
   if (locationMatch && req.method === 'PUT') {
     const locSlug = locationMatch[1];
-    // Check auth — pages with access: open bypass auth
-    if (!isAuthenticated(req)) {
-      try {
-        const pd = await loadPage(locSlug);
-        if (pd.access !== 'open') { sendUnauthorized(res); return; }
-      } catch { sendUnauthorized(res); return; }
+    if (!(await getPageSlugs()).includes(locSlug)) {
+      sendJSON(res, 404, { error: 'Page not found' });
+      return;
     }
-    if (!hasCsrfHeader(req)) { sendJSON(res, 403, { error: 'Missing CSRF header' }); return; }
-    if (isRateLimited(req, RATE_LIMIT_MAX_WRITES)) { sendJSON(res, 429, { error: 'Too many requests' }); return; }
+    if (!(await authorizeWrite(req, res, locSlug))) return;
 
     const filePath = join(config.bookmarksDir, `${locSlug}.md`);
     try {
@@ -689,7 +759,7 @@ async function handleRequest(req, res) {
       clearWeatherCache();
       sendJSON(res, 200, { ok: true });
     } catch (err) {
-      sendJSON(res, 500, { error: err.message });
+      sendJSON(res, err instanceof SyntaxError ? 400 : 500, { error: err.message });
     }
     return;
   }
@@ -738,8 +808,47 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // API: page list — GET /api/pages
+  if (pathname === '/api/pages' && req.method === 'GET') {
+    const [pages, themes] = await Promise.all([getPageList(), getThemeList()]);
+    sendJSON(res, 200, buildPagesPayload({
+      pages,
+      defaultPage: config.defaultPage,
+      themes,
+      authRequired: isAuthRequired(),
+    }));
+    return;
+  }
+
+  // API: page data — GET /api/pages/{slug}
+  const pageApiMatch = pathname.match(/^\/api\/pages\/([^/]+)$/);
+  if (pageApiMatch && req.method === 'GET') {
+    const slug = pageApiMatch[1];
+    const slugs = await getPageSlugs();
+    if (!slugs.includes(slug)) {
+      sendJSON(res, 404, { error: 'Page not found' });
+      return;
+    }
+    try {
+      const pageData = await loadPage(slug);
+      const faviconUrls = await resolveFavicons(slug, flattenBookmarks(pageData));
+      const categoryIcons = await resolveCategoryIcons(pageData);
+      const canEdit = !isAuthRequired() || isAuthenticated(req) || pageData.access === 'open';
+      sendJSON(res, 200, buildPagePayload(pageData, { slug, faviconUrls, categoryIcons, canEdit }));
+    } catch (err) {
+      sendJSON(res, 500, { error: err.message });
+    }
+    return;
+  }
+
+  // API: search shortcuts — GET /api/bangs
+  if (pathname === '/api/bangs' && req.method === 'GET') {
+    sendJSON(res, 200, { bangs: await loadBangs() });
+    return;
+  }
+
   // API: bookmark CRUD — /api/bookmarks/{slug}
-  const apiMatch = pathname.match(/^\/api\/bookmarks\/([a-zA-Z0-9_-]+)$/);
+  const apiMatch = pathname.match(/^\/api\/bookmarks\/([^/]+)$/);
   if (apiMatch) {
     const slug = apiMatch[1];
     const slugs = await getPageSlugs();
@@ -748,6 +857,19 @@ async function handleRequest(req, res) {
       return;
     }
     await handleApiBookmark(req, res, slug);
+    return;
+  }
+
+  // API: section create/rename/delete — /api/sections/{slug}
+  const sectionMatch = pathname.match(/^\/api\/sections\/([^/]+)$/);
+  if (sectionMatch) {
+    const slug = sectionMatch[1];
+    const slugs = await getPageSlugs();
+    if (!slugs.includes(slug)) {
+      sendJSON(res, 404, { error: 'Page not found' });
+      return;
+    }
+    await handleApiSection(req, res, slug);
     return;
   }
 
@@ -792,16 +914,18 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Self-hosted browser extension updates (updates.json + .xpi files)
+  if (pathname.startsWith('/extension/')) {
+    const file = pathname.slice('/extension/'.length);
+    await serveStatic(res, config.extensionUpdatesDir, file);
+    return;
+  }
+
   // Page routes
   if (req.method === 'GET') {
     const slugs = await getPageSlugs();
-    let slug;
-
-    if (pathname === '/') {
-      slug = slugs.includes(config.defaultPage) ? config.defaultPage : slugs[0];
-    } else {
-      slug = pathname.slice(1);
-    }
+    const defaultPage = resolveDefaultPage(slugs, config.defaultPage);
+    const slug = pathname === '/' ? defaultPage : pathname.slice(1);
 
     if (!slug || !slugs.includes(slug)) {
       res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -824,13 +948,18 @@ async function handleRequest(req, res) {
       // Read theme preference from cookie (avoids FOUC)
       const cookieHeader = req.headers.cookie || '';
       const themeMatch = cookieHeader.match(/(?:^|;\s*)homepage-md-theme=([^;]+)/);
-      const activeTheme = themeMatch ? decodeURIComponent(themeMatch[1]) : 'default';
+      let activeTheme = 'default';
+      try {
+        if (themeMatch) activeTheme = decodeURIComponent(themeMatch[1]);
+      } catch {
+        // Keep the default theme when the cookie value is malformed
+      }
 
       // Determine if this page allows editing
       const pageIsOpen = pageData.access === 'open';
       const authed = isAuthenticated(req);
 
-      const html = renderPage(pageData, { pages, currentSlug: slug, faviconUrls, categoryIcons, weatherIcons, uiIcons, defaultPage: config.defaultPage, footerContent, themes, activeTheme, authRequired: isAuthRequired(), authenticated: authed || pageIsOpen, bangs });
+      const html = renderPage(pageData, { pages, currentSlug: slug, faviconUrls, categoryIcons, weatherIcons, uiIcons, defaultPage, footerContent, themes, activeTheme, authRequired: isAuthRequired(), authenticated: authed || pageIsOpen, bangs });
 
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(html);
@@ -850,7 +979,16 @@ async function handleRequest(req, res) {
 // Start
 // ---------------------------------------------------------------------------
 
-const server = createServer(handleRequest);
+const server = createServer((req, res) => {
+  handleRequest(req, res).catch((err) => {
+    console.error(`Unhandled error for ${req.method} ${req.url}:`, err);
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    sendJSON(res, 500, { error: 'Internal server error' });
+  });
+});
 
 server.listen(config.port, () => {
   console.log(`HomepageMD running at http://localhost:${config.port}`);

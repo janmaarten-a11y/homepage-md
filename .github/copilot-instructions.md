@@ -44,10 +44,16 @@ test/
 |--------|------|---------|---------------|
 | GET | `/` | Redirect to default page | No |
 | GET | `/{slug}` | Render bookmark page | No |
-| POST | `/api/bookmarks/{slug}` | Add bookmark | Yes* |
-| PUT | `/api/bookmarks/{slug}` | Update bookmark | Yes* |
+| POST | `/api/bookmarks/{slug}` | Add bookmark (optional `position`) | Yes* |
+| PUT | `/api/bookmarks/{slug}` | Update bookmark; `category` moves it (optional `position`) | Yes* |
 | DELETE | `/api/bookmarks/{slug}` | Delete bookmark | Yes* |
+| POST | `/api/sections/{slug}` | Add empty section (`name`, `parent?`) | Yes* |
+| PUT | `/api/sections/{slug}` | Rename section (`name`, `parent?`, `newName`) | Yes* |
+| DELETE | `/api/sections/{slug}` | Delete empty section (409 if not empty) | Yes* |
 | POST | `/api/metadata` | Fetch URL title/description | Yes |
+| GET | `/api/pages` | Pages, themes, auth requirement (JSON) | No |
+| GET | `/api/pages/{slug}` | Page bookmarks as JSON | No |
+| GET | `/api/bangs` | Bangs as JSON | No |
 | GET | `/api/weather/{slug}` | Weather data for page location | No |
 | PUT | `/api/location/{slug}` | Update page location | Yes* |
 | POST | `/api/auth` | Login (set auth cookie) | No |
@@ -187,6 +193,7 @@ npm start      # Production start (requires .env file)
 | `FOOTER_PATH` | `./config/footer.md` | Path to footer Markdown content |
 | `BANGS_PATH` | `./config/bangs.md` | Path to search shortcuts file |
 | `THEMES_DIR` | `./themes` | Directory containing theme CSS files |
+| `EXTENSION_UPDATES_DIR` | `./config/extension` | Static files served at `/extension/` (self-hosted extension updates) |
 | `AUTH_TOKEN` | *(none)* | Passphrase for write access (disabled when unset) |
 | `AUTH_COOKIE_DAYS` | `30` | Auth cookie expiration in days |
 | `FAVICON_TTL_DAYS` | `7` | Days before cached favicons are re-fetched |
